@@ -1,5 +1,6 @@
 import axios from "axios";
 import AppError from "../errors/AppError.js";
+import logger from "../utils/logger.js";
 
 const masterPrompt = `
 YOU ARE A PRINCIPAL FRONTEND ARCHITECT
@@ -162,42 +163,112 @@ const extractJson = async (text) => {
 
 const MAX_PROVIDER_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 500;
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_MODEL = "deepseek/deepseek-chat";
+const PROVIDER_TIMEOUT_MS = 25_000;
+const MAX_SEO_INPUT_CHARS = 100_000;
+const SEO_MAX_TOKENS = 1_200;
 
-class AiService {
-  async generateResponse(promptContent) {
+const toAppError = (message, statusCode, cause) => {
+  const error = new AppError(message, statusCode);
+  error.cause = cause;
+  return error;
+};
+
+const parseJsonResponse = (text) => {
+  const trimmed = text.trim();
+  const fencedJson = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const responseText = fencedJson ? fencedJson[1].trim() : trimmed;
+  const start = responseText.indexOf("{");
+  const end = responseText.lastIndexOf("}");
+
+  if (start < 0 || end < start) {
+    throw new SyntaxError("AI response did not contain a JSON object.");
+  }
+
+  return JSON.parse(responseText.slice(start, end + 1));
+};
+
+const isStringArray = (value) =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+const isSeoAudit = (value) =>
+  value !== null &&
+  typeof value === "object" &&
+  Number.isInteger(value.score) &&
+  value.score >= 0 &&
+  value.score <= 100 &&
+  isStringArray(value.critical) &&
+  isStringArray(value.warnings) &&
+  isStringArray(value.passed) &&
+  isStringArray(value.suggestions);
+
+export class AiService {
+  constructor({ httpClient = axios, auditLogger = logger } = {}) {
+    this.httpClient = httpClient;
+    this.logger = auditLogger;
+  }
+
+  async generateResponse(promptContent, { operation = "generation", requestId = null, maxTokens } = {}) {
     for (let attempt = 0; attempt < MAX_PROVIDER_ATTEMPTS; attempt++) {
       let response;
+      const requestStartedAt = Date.now();
+      const payload = {
+        model: OPENROUTER_MODEL,
+        messages: [
+          { role: "system", content: "You must return ONLY valid raw JSON." },
+          { role: "user", content: promptContent }
+        ],
+        temperature: 0.2,
+      };
+
+      if (maxTokens) payload.max_tokens = maxTokens;
+
+      this.logger.info("AI provider request started", {
+        requestId,
+        operation,
+        provider: "openrouter",
+        model: OPENROUTER_MODEL,
+        attempt: attempt + 1,
+        promptCharacters: promptContent.length,
+        maxTokens: maxTokens || null,
+        timeoutMs: PROVIDER_TIMEOUT_MS,
+      });
+
       try {
-        response = await axios.post(
-          "https://openrouter.ai/api/v1/chat/completions",
-          {
-            model: "deepseek/deepseek-chat",
-            messages: [
-              { role: "system", content: "You must return ONLY valid raw JSON." },
-              { role: "user", content: promptContent }
-            ],
-            temperature: 0.2,
-          },
+        response = await this.httpClient.post(
+          OPENROUTER_URL,
+          payload,
           {
             headers: {
               Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
               "Content-Type": "application/json",
             },
+            timeout: PROVIDER_TIMEOUT_MS,
           }
         );
       } catch (error) {
         const providerStatus = error.response?.status;
-        const providerMessage =
-          error.response?.data?.error?.message || error.message;
+        const providerErrorCode = error.response?.data?.error?.code || null;
+        const providerRequestId = error.response?.headers?.["x-request-id"] || null;
+        const isTimeout = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
         const retryable =
-          !error.response || providerStatus === 408 || providerStatus >= 500;
+          (!error.response && !isTimeout) ||
+          providerStatus === 408 ||
+          providerStatus >= 500;
 
-        console.error("OpenRouter request failed", {
+        this.logger.error("AI provider request failed", {
+          requestId,
+          operation,
+          provider: "openrouter",
+          model: OPENROUTER_MODEL,
           attempt: attempt + 1,
           providerStatus: providerStatus || null,
-          providerCode: error.code || null,
-          requestId: error.response?.headers?.["x-request-id"] || null,
-          message: String(providerMessage).slice(0, 300),
+          providerErrorCode,
+          providerRequestId,
+          errorCode: error.code || null,
+          timedOut: isTimeout,
+          durationMs: Date.now() - requestStartedAt,
         });
 
         if (retryable && attempt + 1 < MAX_PROVIDER_ATTEMPTS) {
@@ -207,22 +278,65 @@ class AiService {
           continue;
         }
 
-        const statusCode = providerStatus === 429 ? 503 : 502;
-        const message = providerStatus === 429
-          ? "AI provider rate limit reached. Please try again shortly."
-          : "AI provider is temporarily unavailable. Please try again.";
-        throw new AppError(message, statusCode);
+        let statusCode = 502;
+        let message = "AI provider request failed. Please try again.";
+
+        if (providerStatus === 429) {
+          statusCode = 503;
+          message = "AI provider rate limit reached. Please try again shortly.";
+        } else if (isTimeout || providerStatus === 408) {
+          statusCode = 504;
+          message = "AI provider timed out while processing the audit.";
+        } else if (providerStatus === 401 || providerStatus === 403) {
+          message = "AI provider rejected its credentials. Check OPENROUTER_API_KEY in the deployment environment.";
+        } else if (providerStatus === 402) {
+          statusCode = 503;
+          message = "AI provider account has insufficient credits.";
+        } else if (providerStatus === 404) {
+          message = "Configured AI model is unavailable from the provider.";
+        }
+
+        throw toAppError(message, statusCode, error);
       }
 
-      if (!response?.data?.choices || !Array.isArray(response.data.choices) || response.data.choices.length === 0) {
-        console.error("OpenRouter returned an invalid response", {
+      const providerRequestId = response.headers?.["x-request-id"] || null;
+      const choice = response?.data?.choices?.[0];
+      if (!choice) {
+        this.logger.error("AI provider response missing choices", {
+          requestId,
+          operation,
+          provider: "openrouter",
           providerStatus: response.status,
-          requestId: response.headers?.["x-request-id"] || null,
+          providerRequestId,
+          durationMs: Date.now() - requestStartedAt,
         });
         throw new AppError("Invalid or empty response format received from AI provider", 502);
       }
 
-      return response.data.choices[0]?.message?.content || "";
+      const content = choice.message?.content;
+      const finishReason = choice.finish_reason || null;
+      this.logger.info("AI provider response received", {
+        requestId,
+        operation,
+        provider: "openrouter",
+        model: OPENROUTER_MODEL,
+        providerStatus: response.status,
+        providerRequestId,
+        durationMs: Date.now() - requestStartedAt,
+        finishReason,
+        promptTokens: response.data.usage?.prompt_tokens ?? null,
+        completionTokens: response.data.usage?.completion_tokens ?? null,
+        responseCharacters: typeof content === "string" ? content.length : null,
+      });
+
+      if (finishReason === "length") {
+        throw new AppError("AI provider truncated its response. Please retry the audit.", 502);
+      }
+      if (typeof content !== "string" || content.trim().length === 0) {
+        throw new AppError("AI provider returned an empty or invalid response.", 502);
+      }
+
+      return content;
     }
 
     throw new AppError("AI provider is temporarily unavailable. Please try again.", 502);
@@ -286,7 +400,17 @@ RETURN RAW JSON ONLY:
     return parsed;
   }
 
-  async auditSeo(currentCode) {
+  async auditSeo(currentCode, { requestId = null } = {}) {
+    if (typeof currentCode !== "string" || currentCode.trim().length === 0) {
+      throw new AppError("Website source is missing; SEO audit cannot be run.", 422);
+    }
+    if (currentCode.length > MAX_SEO_INPUT_CHARS) {
+      throw new AppError(
+        `Website source exceeds the SEO audit limit of ${MAX_SEO_INPUT_CHARS} characters.`,
+        413
+      );
+    }
+
     const seoPrompt = `
 ANALYZE THIS HTML WEBSITE FOR SEO BEST PRACTICES.
 
@@ -304,22 +428,53 @@ YOU MUST RETURN A JSON OBJECT WITH THE FOLLOWING STRUCTURE:
 
 RETURN RAW JSON ONLY.
 `;
-    let raw = "";
-    let parsed = null;
 
-    for (let i = 0; i < 2 && !parsed; i++) {
-      raw = await this.generateResponse(seoPrompt);
-      parsed = await extractJson(raw);
+    this.logger.info("SEO audit analysis started", {
+      requestId,
+      sourceCharacters: currentCode.length,
+      maxSourceCharacters: MAX_SEO_INPUT_CHARS,
+      maxOutputTokens: SEO_MAX_TOKENS,
+    });
 
-      if (!parsed) {
-        raw = await this.generateResponse(seoPrompt + "\n\nRETURN ONLY RAW JSON.");
-        parsed = await extractJson(raw);
-      }
+    const raw = await this.generateResponse(seoPrompt, {
+      operation: "seo-audit",
+      requestId,
+      maxTokens: SEO_MAX_TOKENS,
+    });
+
+    let parsed;
+    try {
+      parsed = parseJsonResponse(raw);
+    } catch (cause) {
+      this.logger.error("SEO audit response JSON parsing failed", {
+        requestId,
+        responseCharacters: raw.length,
+        errorName: cause.name,
+      });
+      throw toAppError("AI provider returned an invalid JSON response for the SEO audit.", 502, cause);
     }
 
-    if (!parsed) {
-      throw new AppError("AI returned invalid or empty response structure during SEO audit.", 422);
+    if (!isSeoAudit(parsed)) {
+      this.logger.error("SEO audit response schema validation failed", {
+        requestId,
+        responseCharacters: raw.length,
+        scoreIsInteger: Number.isInteger(parsed?.score),
+        criticalIsArray: Array.isArray(parsed?.critical),
+        warningsIsArray: Array.isArray(parsed?.warnings),
+        passedIsArray: Array.isArray(parsed?.passed),
+        suggestionsIsArray: Array.isArray(parsed?.suggestions),
+      });
+      throw new AppError("AI provider returned an invalid SEO audit structure.", 502);
     }
+
+    this.logger.info("SEO audit analysis completed", {
+      requestId,
+      score: parsed.score,
+      criticalCount: parsed.critical.length,
+      warningCount: parsed.warnings.length,
+      passedCount: parsed.passed.length,
+      suggestionCount: parsed.suggestions.length,
+    });
 
     return parsed;
   }

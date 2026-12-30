@@ -42,8 +42,6 @@ const sendErrorProd = (err, res) => {
     });
   } else {
     // Programming or other unknown error: don't leak error details
-    logger.error("ERROR 💥", err);
-
     res.status(500).json({
       success: false,
       status: "error",
@@ -55,6 +53,18 @@ const sendErrorProd = (err, res) => {
 export const globalErrorHandler = (err, req, res, next) => {
   err.statusCode = err.statusCode || 500;
   err.status = err.status || "error";
+
+  logger.error("HTTP request failed", {
+    requestId: req.requestId || null,
+    method: req.method,
+    path: req.path,
+    statusCode: err.statusCode,
+    errorName: err.name || "Error",
+    errorCode: err.code || null,
+    operational: Boolean(err.isOperational),
+    causeName: err.cause?.name || null,
+    causeCode: err.cause?.code || null,
+  });
 
   if (process.env.NODE_ENV === "development") {
     sendErrorDev(err, res);

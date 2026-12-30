@@ -3,6 +3,7 @@ import userRepository from "../repositories/user.repository.js";
 import aiService from "./ai.service.js";
 import AppError from "../errors/AppError.js";
 import { generateSlug } from "../utils/slugify.js";
+import logger from "../utils/logger.js";
 
 class WebsiteService {
   async generateWebsite(userId, prompt) {
@@ -119,11 +120,44 @@ class WebsiteService {
     return website;
   }
 
-  async auditSeo(websiteId, userId) {
-    const website = await websiteRepository.findByIdAndUser(websiteId, userId);
-    if (!website) throw new AppError("Website not found or unauthorized", 404);
+  async auditSeo(websiteId, userId, requestId) {
+    const lookupStartedAt = Date.now();
+    logger.info("SEO audit website lookup started", {
+      requestId,
+      websiteId,
+    });
 
-    return aiService.auditSeo(website.latestCode);
+    let website;
+    try {
+      website = await websiteRepository.findByIdAndUser(websiteId, userId);
+    } catch (error) {
+      logger.error("SEO audit website lookup failed", {
+        requestId,
+        websiteId,
+        errorName: error.name,
+        errorCode: error.code || null,
+        durationMs: Date.now() - lookupStartedAt,
+      });
+      throw error;
+    }
+
+    if (!website) {
+      logger.warn("SEO audit website not found for authenticated owner", {
+        requestId,
+        websiteId,
+        durationMs: Date.now() - lookupStartedAt,
+      });
+      throw new AppError("Website not found or unauthorized", 404);
+    }
+
+    logger.info("SEO audit website lookup completed", {
+      requestId,
+      websiteId,
+      sourceCharacters: website.latestCode?.length ?? null,
+      durationMs: Date.now() - lookupStartedAt,
+    });
+
+    return aiService.auditSeo(website.latestCode, { requestId });
   }
 }
 

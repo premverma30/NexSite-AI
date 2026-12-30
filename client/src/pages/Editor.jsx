@@ -154,7 +154,11 @@ function WebsiteEditor() {
             const data = extractData(result);
             setSeoData(data);
         } catch (error) {
-            console.error("SEO Audit Error:", error);
+            console.error("SEO Audit Error:", {
+                requestId: error?.response?.headers?.["x-request-id"] || null,
+                status: error?.response?.status || null,
+                message: error?.response?.data?.message || error?.message,
+            });
             setSeoError(
                 error?.response?.data?.message ||
                 "SEO audit is temporarily unavailable. Please try again."

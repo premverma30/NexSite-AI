@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import helmet from "helmet";
 import cors from "cors";
 import mongoSanitize from "express-mongo-sanitize";
@@ -29,6 +30,7 @@ app.use(cors({
     }
   },
   credentials: true,
+  exposedHeaders: ["X-Request-ID"],
 }));
 
 // 3. Rate Limiting (Global)
@@ -51,9 +53,28 @@ app.use(cookieParser());
 // Disabled because express-mongo-sanitize crashes in Express 5 due to req.query being read-only.
 // We rely on Zod validation instead for NoSQL injection prevention.
 
-// 7. Request logging in dev
+// 7. Request IDs and SEO audit lifecycle logging
 app.use((req, res, next) => {
-  logger.info(`${req.method} ${req.originalUrl}`);
+  req.requestId = randomUUID();
+  res.setHeader("X-Request-ID", req.requestId);
+
+  if (req.path.startsWith("/api/website/audit-seo/")) {
+    req.auditStartedAt = Date.now();
+    logger.info("SEO audit request received", {
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+    });
+
+    res.on("finish", () => {
+      logger.info("SEO audit request completed", {
+        requestId: req.requestId,
+        statusCode: res.statusCode,
+        durationMs: Date.now() - req.auditStartedAt,
+      });
+    });
+  }
+
   next();
 });
 

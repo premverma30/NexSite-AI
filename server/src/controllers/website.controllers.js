@@ -90,7 +90,7 @@ export const getBySlug = asyncHandler(async (req, res) => {
 });
 
 export const auditSeo = asyncHandler(async (req, res) => {
-  const result = await websiteService.auditSeo(req.params.id, req.user._id);
+  const result = await websiteService.auditSeo(req.params.id, req.user._id, req.requestId);
 
   res.status(200).json({
     success: true,
