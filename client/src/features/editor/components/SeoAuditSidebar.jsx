@@ -2,7 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, CheckCircle2, AlertCircle, HelpCircle, ArrowRight, Star } from 'lucide-react';
 
-function SeoAuditSidebar({ isOpen, onClose, auditData, loading }) {
+function SeoAuditSidebar({ isOpen, onClose, auditData, loading, error, onRetry }) {
   return (
     <AnimatePresence>
       {isOpen && (
@@ -54,6 +54,16 @@ function SeoAuditSidebar({ isOpen, onClose, auditData, loading }) {
                     <p className="text-white font-medium">Scanning Code...</p>
                     <p className="text-xs text-zinc-500 mt-1">Our AI is analyzing your SEO structure</p>
                   </div>
+                </div>
+              ) : error ? (
+                <div className="flex h-full flex-col items-center justify-center gap-4 py-20 text-center">
+                  <p className="text-sm text-rose-300" role="alert">{error}</p>
+                  <button
+                    onClick={onRetry}
+                    className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-zinc-200"
+                  >
+                    Retry SEO Audit
+                  </button>
                 </div>
               ) : auditData ? (
                 <>

@@ -160,35 +160,72 @@ const extractJson = async (text) => {
   }
 };
 
+const MAX_PROVIDER_ATTEMPTS = 2;
+const RETRY_DELAY_MS = 500;
+
 class AiService {
   async generateResponse(promptContent) {
-    try {
-      const response = await axios.post(
-        "https://openrouter.ai/api/v1/chat/completions",
-        {
-          model: "deepseek/deepseek-chat",
-          messages: [
-            { role: "system", content: "You must return ONLY valid raw JSON." },
-            { role: "user", content: promptContent }
-          ],
-          temperature: 0.2,
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-            "Content-Type": "application/json",
+    for (let attempt = 0; attempt < MAX_PROVIDER_ATTEMPTS; attempt++) {
+      let response;
+      try {
+        response = await axios.post(
+          "https://openrouter.ai/api/v1/chat/completions",
+          {
+            model: "deepseek/deepseek-chat",
+            messages: [
+              { role: "system", content: "You must return ONLY valid raw JSON." },
+              { role: "user", content: promptContent }
+            ],
+            temperature: 0.2,
           },
+          {
+            headers: {
+              Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+          }
+        );
+      } catch (error) {
+        const providerStatus = error.response?.status;
+        const providerMessage =
+          error.response?.data?.error?.message || error.message;
+        const retryable =
+          !error.response || providerStatus === 408 || providerStatus >= 500;
+
+        console.error("OpenRouter request failed", {
+          attempt: attempt + 1,
+          providerStatus: providerStatus || null,
+          providerCode: error.code || null,
+          requestId: error.response?.headers?.["x-request-id"] || null,
+          message: String(providerMessage).slice(0, 300),
+        });
+
+        if (retryable && attempt + 1 < MAX_PROVIDER_ATTEMPTS) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, RETRY_DELAY_MS * (attempt + 1))
+          );
+          continue;
         }
-      );
-      
+
+        const statusCode = providerStatus === 429 ? 503 : 502;
+        const message = providerStatus === 429
+          ? "AI provider rate limit reached. Please try again shortly."
+          : "AI provider is temporarily unavailable. Please try again.";
+        throw new AppError(message, statusCode);
+      }
+
       if (!response?.data?.choices || !Array.isArray(response.data.choices) || response.data.choices.length === 0) {
+        console.error("OpenRouter returned an invalid response", {
+          providerStatus: response.status,
+          requestId: response.headers?.["x-request-id"] || null,
+        });
         throw new AppError("Invalid or empty response format received from AI provider", 502);
       }
 
       return response.data.choices[0]?.message?.content || "";
-    } catch (error) {
-      throw new AppError(`AI API Error: ${error.message}`, 502);
     }
+
+    throw new AppError("AI provider is temporarily unavailable. Please try again.", 502);
   }
 
   async createWebsite(userPrompt) {

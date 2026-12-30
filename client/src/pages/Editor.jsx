@@ -56,6 +56,7 @@ function WebsiteEditor() {
     const [showSeo, setShowSeo] = useState(false);
     const [seoData, setSeoData] = useState(null);
     const [seoLoading, setSeoLoading] = useState(false);
+    const [seoError, setSeoError] = useState("");
 
     // 2. Safely extract nested data from backend response contract
     const extractData = (response) => {
@@ -146,6 +147,7 @@ function WebsiteEditor() {
         setShowSeo(true);
         if (seoData) return; // Don't re-audit if we already have data (unless code changed, but keep it simple for now)
         
+        setSeoError("");
         setSeoLoading(true);
         try {
             const result = await axios.get(`${serverUrl}/api/website/audit-seo/${id}`, { withCredentials: true });
@@ -153,8 +155,10 @@ function WebsiteEditor() {
             setSeoData(data);
         } catch (error) {
             console.error("SEO Audit Error:", error);
-            setError("Failed to run SEO audit. Please try again.");
-            setShowSeo(false);
+            setSeoError(
+                error?.response?.data?.message ||
+                "SEO audit is temporarily unavailable. Please try again."
+            );
         } finally {
             setSeoLoading(false);
         }
@@ -247,6 +251,8 @@ function WebsiteEditor() {
               onClose={() => setShowSeo(false)}
               auditData={seoData}
               loading={seoLoading}
+              error={seoError}
+              onRetry={handleSeoAudit}
             />
             
             {/* Floating Error Toast */}
