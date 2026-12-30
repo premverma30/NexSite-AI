@@ -6,11 +6,12 @@ import axios from "axios"
 import { serverUrl } from '../App'
 import { useDispatch } from 'react-redux'
 import { setUserData } from '../redux/userSlice'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 function LoginModal({ open, onClose }) {
     const dispatch = useDispatch()
     const navigate = useNavigate()
+    const location = useLocation()
 
     const handleGoogleAuth = async () => {
         try {
@@ -23,7 +24,13 @@ function LoginModal({ open, onClose }) {
             }, { withCredentials: true })
             dispatch(setUserData(data.user))
             onClose()
-            navigate("/dashboard")
+            const requestedPath = location.state?.from;
+            const returnTo = requestedPath
+                ? `${requestedPath.pathname || ""}${requestedPath.search || ""}${requestedPath.hash || ""}`
+                : "";
+            navigate(returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")
+                ? returnTo
+                : "/dashboard", { replace: true })
         } catch (error) {
             console.log("Auth error:", error.message)
         }

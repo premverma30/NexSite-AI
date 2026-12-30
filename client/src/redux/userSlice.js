@@ -1,17 +1,21 @@
 import { createSlice } from "@reduxjs/toolkit";
 
-const userSlice=createSlice({
-    name:"user",
-    initialState:{
-        userData:null
+const userSlice = createSlice({
+  name: "user",
+  initialState: {
+    userData: null,
+    authStatus: "checking",
+  },
+  reducers: {
+    setUserData: (state, action) => {
+      state.userData = action.payload;
+      state.authStatus = action.payload ? "authenticated" : "unauthenticated";
     },
-    reducers:{
-        setUserData:(state,action)=>{
-          state.userData=action.payload
-        }
-    }
+    setAuthStatus: (state, action) => {
+      state.authStatus = action.payload;
+    },
+  },
+});
 
-})
-
-export const {setUserData}=userSlice.actions
-export default userSlice.reducer
+export const { setUserData, setAuthStatus } = userSlice.actions;
+export default userSlice.reducer;

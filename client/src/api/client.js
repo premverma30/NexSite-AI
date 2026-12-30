@@ -13,13 +13,11 @@ export const apiClient = axios.create({
 apiClient.interceptors.response.use(
   (response) => response.data,
   (error) => {
-    // Handle unauthorized globally
-    if (error.response?.status === 401) {
+    if (
+      error.response?.status === 401 &&
+      store.getState().user.authStatus === "authenticated"
+    ) {
       store.dispatch(setUserData(null));
-      // Optional: redirect to home if not already there
-      if (window.location.pathname !== "/") {
-        window.location.href = "/";
-      }
     }
     
     // Format error message to be consistent

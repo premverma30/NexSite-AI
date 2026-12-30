@@ -1,5 +1,12 @@
-import React, { useEffect, useState } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { useCallback, useEffect } from "react";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { useSelector, useDispatch } from "react-redux";
 import axios from "axios";
 import Home from "./pages/Home";
@@ -8,61 +15,173 @@ import Generate from "./pages/Generate";
 import WebsiteEditor from "./pages/Editor";
 import LiveSite from "./pages/LiveSite";
 import Pricing from "./pages/Pricing";
-
-import { setUserData } from "./redux/userSlice";
+import ErrorBoundary from "./components/ErrorBoundary";
+import { setAuthStatus, setUserData } from "./redux/userSlice";
+import { store } from "./redux/store";
 
 export const serverUrl ="https://nexsite-ai.onrender.com";
 
-function AppContent() {
-  const { userData } = useSelector((state) => state.user);
-  const dispatch = useDispatch();
-  const [loading, setLoading] = useState(true);
+let sessionRequest;
+let sessionCheckId = 0;
 
-  useEffect(() => {
-    const getCurrentUser = async () => {
-      try {
-        console.log("🔍 [App] Checking session at:", `${serverUrl}/api/auth/me`);
-        const res = await axios.get(`${serverUrl}/api/auth/me`, {
-          withCredentials: true,
-        });
-        
-        console.log("✅ [App] Session found:", res.data.user?.email);
-        if (res.data.user) {
-          dispatch(setUserData(res.data.user));
-        }
-      } catch (error) {
-        console.log("🔒 [App] Not logged in:", error.response?.status === 401 ? "Unauthorized" : error.message);
-        dispatch(setUserData(null));
-      } finally {
-        setLoading(false);
-      }
-    };
+const getCurrentUser = () => {
+  if (!sessionRequest) {
+    sessionRequest = axios
+      .get(`${serverUrl}/api/auth/me`, {
+        withCredentials: true,
+        timeout: 15000,
+      })
+      .finally(() => {
+        sessionRequest = null;
+      });
+  }
 
-    getCurrentUser();
-  }, [dispatch]);
+  return sessionRequest;
+};
 
-  // Loading screen while checking auth
-  if (loading) {
-    return (
-      <div className="w-screen h-screen bg-[#040404] flex items-center justify-center">
-        <p className="text-white">Loading...</p>
+function AuthRouteSkeleton() {
+  return (
+    <main
+      className="min-h-screen bg-[#040404] p-6 flex items-center justify-center"
+      role="status"
+      aria-label="Checking your session"
+    >
+      <div className="w-full max-w-5xl space-y-6 animate-pulse">
+        <div className="h-10 w-48 rounded-lg bg-white/10" />
+        <div className="h-56 rounded-2xl bg-white/5" />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="h-28 rounded-xl bg-white/5" />
+          <div className="h-28 rounded-xl bg-white/5" />
+          <div className="h-28 rounded-xl bg-white/5" />
+        </div>
       </div>
+    </main>
+  );
+}
+
+function ProtectedRoute({ children, onRetry }) {
+  const { authStatus, userData } = useSelector((state) => state.user);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  if (authStatus === "checking") {
+    return <AuthRouteSkeleton />;
+  }
+
+  if (authStatus === "error") {
+    return (
+      <main className="min-h-screen bg-[#040404] text-white flex items-center justify-center p-6">
+        <div className="max-w-md text-center">
+          <p className="mb-5 text-zinc-300">
+            We couldn&apos;t verify your session. Check your connection and try again.
+          </p>
+          <button
+            className="rounded-lg bg-white px-5 py-2.5 font-semibold text-black"
+            onClick={onRetry}
+          >
+            Retry
+          </button>
+          <button
+            className="ml-3 rounded-lg border border-white/20 px-5 py-2.5 font-semibold text-white"
+            onClick={() => navigate("/")}
+          >
+            Go home
+          </button>
+        </div>
+      </main>
     );
   }
+
+  if (authStatus !== "authenticated" || !userData) {
+    return <Navigate to="/" replace state={{ from: location }} />;
+  }
+
+  return children;
+}
+
+function AppContent() {
+  const dispatch = useDispatch();
+
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        const requestUrl = error.config?.url || "";
+        const isPublicEndpoint =
+          requestUrl.includes("/api/auth/me") ||
+          requestUrl.includes("/api/auth/google") ||
+          requestUrl.includes("/api/website/get-by-slug/");
+
+        if (
+          error.response?.status === 401 &&
+          !isPublicEndpoint &&
+          store.getState().user.authStatus === "authenticated"
+        ) {
+          dispatch(setUserData(null));
+        }
+
+        return Promise.reject(error);
+      }
+    );
+
+    return () => axios.interceptors.response.eject(interceptorId);
+  }, [dispatch]);
+
+  const checkSession = useCallback(async () => {
+    const checkId = ++sessionCheckId;
+    dispatch(setAuthStatus("checking"));
+
+    try {
+      const response = await getCurrentUser();
+      if (
+        checkId !== sessionCheckId ||
+        store.getState().user.authStatus !== "checking"
+      ) {
+        return;
+      }
+
+      dispatch(setUserData(response.data?.user || null));
+    } catch (error) {
+      if (
+        checkId !== sessionCheckId ||
+        store.getState().user.authStatus !== "checking"
+      ) {
+        return;
+      }
+
+      if (error.response?.status === 401) {
+        dispatch(setUserData(null));
+      } else {
+        console.error("Session verification failed:", error);
+        dispatch(setAuthStatus("error"));
+      }
+    }
+  }, [dispatch]);
+
+  useEffect(() => {
+    checkSession();
+  }, [checkSession]);
 
   return (
     <Routes>
       <Route path="/" element={<Home />} />
-      <Route path="/dashboard" element={userData ? <Dashboard /> : <Home />} />
-      <Route path="/generate" element={userData ? <Generate /> : <Home />} />
-      <Route path="/editor/:id" element={userData ? <WebsiteEditor /> : <Home />}/>
+      <Route
+        path="/dashboard"
+        element={<ProtectedRoute onRetry={checkSession}><Dashboard /></ProtectedRoute>}
+      />
+      <Route
+        path="/generate"
+        element={<ProtectedRoute onRetry={checkSession}><Generate /></ProtectedRoute>}
+      />
+      <Route
+        path="/editor/:id"
+        element={<ProtectedRoute onRetry={checkSession}><WebsiteEditor /></ProtectedRoute>}
+      />
       <Route path="/site/:id" element={<LiveSite />} />
       <Route path="/pricing" element={<Pricing />} />
     </Routes>
   );
 }
-
-import ErrorBoundary from "./components/ErrorBoundary";
 
 function App() {
   return (

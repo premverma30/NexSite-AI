@@ -74,9 +74,11 @@ function Home() {
   };
 
   const [openLogin, setOpenLogin] = useState(false);
-  const { userData } = useSelector((state) => state.user);
+  const { userData, authStatus } = useSelector((state) => state.user);
   const [openProfile, setOpenProfile] = useState(false);
-  const [websites, setWebsites] = useState(null);
+  const [websiteResult, setWebsiteResult] = useState({ userId: null, items: [] });
+  const websites = websiteResult.userId === userData?._id ? websiteResult.items : [];
+  const websitesLoading = Boolean(userData && websiteResult.userId !== userData._id);
   const dispatch = useDispatch();
   const navigate = useNavigate();
 
@@ -93,18 +95,31 @@ function Home() {
   };
 
   useEffect(() => {
+    let active = true;
+
     if (!userData) return;
-    const handleGetAllWebsites = async () => {
-      try {
-        const result = await axios.get(`${serverUrl}/api/website/get-all`, {
-          withCredentials: true,
-        });
-        setWebsites(result.data || []);
-      } catch (error) {
-        console.log(error);
-      }
+
+    axios.get(`${serverUrl}/api/website/get-all`, {
+      withCredentials: true,
+    })
+      .then((result) => {
+        if (active) {
+          setWebsiteResult({
+            userId: userData._id,
+            items: Array.isArray(result.data?.data) ? result.data.data : [],
+          });
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          console.error("Home website list error:", error);
+          setWebsiteResult({ userId: userData._id, items: [] });
+        }
+      })
+
+    return () => {
+      active = false;
     };
-    handleGetAllWebsites();
   }, [userData]);
 
   return (
@@ -165,7 +180,13 @@ function Home() {
               </div>
             )}
 
-            {!userData ? (
+            {authStatus === "checking" ? (
+              <div
+                className="h-9 w-24 animate-pulse rounded-lg bg-white/10"
+                role="status"
+                aria-label="Loading account"
+              />
+            ) : !userData ? (
               <button
                 className="px-4 py-2 rounded-lg border border-white/20 hover:bg-white/10 text-sm transition"
                 onClick={() => setOpenLogin(true)}
@@ -266,7 +287,7 @@ function Home() {
               userData ? navigate("/dashboard") : setOpenLogin(true)
             }
           >
-            {userData ? "Go to Dashboard" : "Start Building Free"}
+            Start Building
             <ArrowRight size={16} />
           </button>
         </motion.div>
@@ -532,7 +553,24 @@ function Home() {
       )}
 
       {/* ---- YOUR WEBSITES (logged in) ---- */}
-      {userData && websites?.length > 0 && (
+      {userData && websitesLoading && (
+        <section
+          className="relative z-10 max-w-5xl mx-auto px-6 mb-32"
+          aria-label="Loading your websites"
+        >
+          <div className="h-8 w-40 animate-pulse rounded bg-white/10 mb-8" />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {[0, 1, 2].map((item) => (
+              <div
+                key={item}
+                className="h-56 animate-pulse rounded-2xl border border-white/10 bg-white/[0.03]"
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {userData && websites.length > 0 && (
         <section className="relative z-10 max-w-5xl mx-auto px-6 mb-32">
           <div className="flex items-center justify-between mb-8">
             <h2 className="text-2xl font-bold tracking-tight">Your Websites</h2>
@@ -609,7 +647,7 @@ function Home() {
               userData ? navigate("/dashboard") : setOpenLogin(true)
             }
           >
-            {userData ? "Go to Dashboard" : "Get Started Free"}
+            Get Started
             <ArrowRight size={16} />
           </button>
         </motion.div>
